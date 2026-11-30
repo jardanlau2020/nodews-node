@@ -1,12 +1,15 @@
 {
   "name": "nodews-node",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "node-ws deployment wrapper for shiper cloud app (eooce/node-ws, GPL-3.0)",
   "main": "index.js",
   "license": "GPL-3.0",
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "serve": "node index.js",
+    "build": "node -e \"console.log('nodews-node: no build step required')\"",
+    "test:health": "node -e \"require('http').get('http://127.0.0.1:'+(process.env.PORT||3000)+'/healthz',r=>{console.log('healthz',r.statusCode);process.exit(r.statusCode===200?0:1)}).on('error',e=>{console.error(e.message);process.exit(1)})\""
   },
   "dependencies": {
     "ws": "^8.14.2",
