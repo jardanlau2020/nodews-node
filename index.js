@@ -10,16 +10,19 @@ const crypto = require('crypto');
 const { Buffer } = require('buffer');
 const { exec, execSync } = require('child_process');
 const { WebSocket, createWebSocketStream } = require('ws');
-const UUID = process.env.UUID || '5efabea4-f6d4-91fd-b8f0-17e004c89c60'; // 运行哪吒v1,在不同的平台需要改UUID,否则会被覆盖
+const UUID = process.env.UUID || '5efabea4-f6d4-91fd-b8f0-17e004c89c60'; // 缺省值公开可见；建议在平台变量里覆盖
+// 缺变量直接崩是部署最常见死因：这里把所有关键变量都给默认值，缺失只影响功能不影响启动
+process.on('uncaughtException', (e) => { console.error('[fatal] uncaughtException', (e && e.stack) || e); process.exit(1); });
+process.on('unhandledRejection', (e) => { console.error('[warn] unhandledRejection', (e && e.stack) || e); });
 const NEZHA_SERVER = process.env.NEZHA_SERVER || '';       // 哪吒v1填写形式：nz.abc.com:8008   哪吒v0填写形式：nz.abc.com
 const NEZHA_PORT = process.env.NEZHA_PORT || '';           // 哪吒v1没有此变量，v0的agent端口为{443,8443,2096,2087,2083,2053}其中之一时开启tls
 const NEZHA_KEY = process.env.NEZHA_KEY || '';             // v1的NZ_CLIENT_SECRET或v0的agent端口                
-const DOMAIN = process.env.DOMAIN || 'your-domain.com';    // 填写项目域名或已反代的域名，不带前缀，建议填已反代的域名
+const DOMAIN = process.env.DOMAIN || '';                     // 留空则用请求的 Host 头自动补（反代后面最稳）
 const AUTO_ACCESS = process.env.AUTO_ACCESS || false;      // 是否开启自动访问保活,false为关闭,true为开启,需同时填写DOMAIN变量
 const WSPATH = process.env.WSPATH || UUID.slice(0, 8);     // 节点路径，默认获取uuid前8位
 const SUB_PATH = process.env.SUB_PATH || 'sub';            // 获取节点的订阅路径
 const NAME = process.env.NAME || '';                       // 节点名称
-const PORT = process.env.PORT || 3000;                     // http和ws服务端口
+const PORT = Number(process.env.PORT || process.env.SERVER_PORT || 3000) || 3000; // http和ws服务端口
 
 let uuid = UUID.replace(/-/g, ""), CurrentDomain = DOMAIN, Tls = 'tls', CurrentPort = 443, ISP = '';
 const DNS_SERVERS = ['8.8.4.4', '1.1.1.1'];
@@ -70,6 +73,13 @@ async function getip() {
 
 // http route
 const httpServer = http.createServer(async (req, res) => {
+  const reqUrl = String(req.url || '').split('?')[0];
+  // 健康检查：不依赖任何变量、不查外网，平台探活/人工排查都用它
+  if (reqUrl === '/healthz' || reqUrl === '/health') {
+    res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
+    res.end('ok');
+    return;
+  }
   if (req.url === '/') {
     const filePath = path.join(__dirname, 'index.html');
     fs.readFile(filePath, 'utf8', (err, content) => {
@@ -82,8 +92,21 @@ const httpServer = http.createServer(async (req, res) => {
       res.end(content);
     });
     return;
-  } else if (req.url === `/${SUB_PATH}`) {
+  } else if (reqUrl === `/${SUB_PATH}`) {
     await getisp();await getip();
+    // DOMAIN 未注入时，用请求头里的 Host 反推，避免订阅里出现内网 IP 或 your-domain.com
+    if (!DOMAIN) {
+      const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      const hostOnly = hostHeader.split(':')[0];
+      const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+      if (hostOnly) {
+        const isIpOrLocal = /^(\d{1,3}\.){3}\d{1,3}$/.test(hostOnly) || hostOnly === 'localhost';
+        const isHttps = proto ? proto === 'https' : (!isIpOrLocal || !!req.socket.encrypted);
+        CurrentDomain = hostOnly;
+        Tls = isHttps ? 'tls' : 'none';
+        CurrentPort = isHttps ? 443 : PORT;
+      }
+    }
     const namePart = NAME ? `${NAME}-${ISP}` : ISP;
     const tlsParam = Tls === 'tls' ? 'tls' : 'none';
     const ssTlsParam = Tls === 'tls' ? 'tls;' : '';
@@ -488,11 +511,13 @@ const delFiles = () => {
   ['npm', 'config.yaml'].forEach(file => fs.unlink(file, () => { }));
 };
 
-httpServer.listen(PORT, () => {
+httpServer.listen(PORT, '0.0.0.0', () => {
   runnz();
   setTimeout(() => {
     delFiles();
   }, 180000);
   addAccessTask();
   console.log(`Server is running on port ${PORT}`);
+  const mark = (v) => (v ? `${String(v).slice(0, 8)}…(${String(v).length})` : '未设置');
+  console.log(`[env] PORT=${PORT}${process.env.PORT ? '' : '(默认)'} UUID=${mark(UUID)}${process.env.UUID ? '' : '(默认值,公开可见)'} DOMAIN=${DOMAIN || '(空→按 Host 头自动补)'} WSPATH=${WSPATH} SUB_PATH=${SUB_PATH} AUTO_ACCESS=${AUTO_ACCESS} NEZHA=${NEZHA_SERVER ? 'on' : 'off'} NODE=${process.version}`);
 });
